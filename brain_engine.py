@@ -1,8 +1,8 @@
 """
 Forex AI Brain Engine.
 Combines Advanced Technical Analysis (MA, RSI, MACD, Ichimoku, ADX/DMI, Stochastics, Price Action),
-CME FedWatch, News Sentiment, and LLM (Gemini)
-to estimate price direction and Pips movement 5 to 6 hours into the future.
+US Short/Long-Term Treasury Yields & Bond Flow Dynamics, CME FedWatch, News Sentiment, and LLM (Gemini)
+to estimate price direction, Pips movement, and probabilistic scenarios 5 to 6 hours into the future.
 """
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -17,10 +17,9 @@ from technical import get_advanced_technical_summary, find_support_resistance
 def analyze_market_hours(now_dt: datetime = None) -> tuple[str, float]:
     """
     Evaluates current global FX session and volatility multiplier based on JST.
-    Tokyo: 09:00 - 15:00 JST (vol factor: 0.85)
-    London: 16:00 - 01:00 JST (vol factor: 1.25)
-    New York: 21:00 - 06:00 JST (vol factor: 1.40)
-    Overlap (London & NY): 21:00 - 01:00 JST (vol factor: 1.65)
+    Tokyo: 09:00 - 15:00 JST (vol factor: 0.90)
+    London: 16:00 - 01:00 JST (vol factor: 1.35)
+    New York: 21:00 - 06:00 JST (vol factor: 1.15 - 1.55)
     """
     if now_dt is None:
         now_dt = datetime.now(ZoneInfo('Asia/Tokyo'))
@@ -39,6 +38,155 @@ def analyze_market_hours(now_dt: datetime = None) -> tuple[str, float]:
         return "ロンドン市場 (欧州本格参入・活発)", 1.35
 
 
+def _build_cross_asset_reasoning(
+    tech_score: float,
+    treasury_score: float,
+    fed_score: float,
+    news_score: float,
+    momentum_score: float,
+    tech_diag: dict,
+    treasury: dict,
+    sr_levels: dict,
+    summary: dict,
+    pred_info: dict,
+    is_usdjpy: bool
+) -> dict:
+    """
+    Synthesizes intelligent cross-asset reasoning across Technicals, US Treasury Yields,
+    FedWatch, and Price Action, and generates conditional Bull/Base/Bear scenarios.
+    """
+    dec = summary['decimal_places']
+    pip_val = summary['pip_value']
+    curr_price = summary['current_price']
+    pair = pred_info['pair']
+
+    yields = treasury.get('yields', {})
+    chg = treasury.get('changes_bp', {})
+    curve = treasury.get('curve', {})
+    bonds = treasury.get('bonds', {})
+    fx_link = treasury.get('fx_linkage', {})
+    pos = treasury.get('positioning', {})
+
+    y10 = yields.get('10Y', 0.0)
+    y3m = yields.get('3M', 0.0)
+    y10_1w = chg.get('10Y_1w', 0.0)
+    y10_1m = chg.get('10Y_1m', 0.0)
+    y10_6m = chg.get('10Y_6m', 0.0)
+    y3m_1m = chg.get('3M_1m', 0.0)
+    pct_rank = pos.get('10Y_pct_rank', 50.0)
+    corr_20d = fx_link.get('corr_20d', 0.0)
+    div_sig = fx_link.get('divergence_signal', 'NEUTRAL')
+    div_label = fx_link.get('divergence_label', '')
+
+    # 1. Cross-Asset Coherence Diagnosis (in USD terms first, then translated to pair)
+    usd_tech_bull = tech_score > 4.0
+    usd_tech_bear = tech_score < -4.0
+    usd_rate_bull = treasury_score > 2.5
+    usd_rate_bear = treasury_score < -2.5
+    usd_fed_bull = fed_score > 2.0
+    usd_fed_bear = fed_score < -2.0
+
+    if (usd_tech_bull and usd_rate_bull and usd_fed_bull) or (usd_tech_bear and usd_rate_bear and usd_fed_bear):
+        coherence_status = "FULL_ALIGNMENT"
+        coherence_label = "完全同調 (テクニカル × 米国債金利 × FedWatch が同一方向)"
+        coherence_comment = (
+            "テクニカルの勢いと米国長短金利・FedWatchのファンダメンタルズが完全に同じ方向を向いており、"
+            "ダマシの少ない高確度なトレンド推論が成立しています。"
+        )
+    elif (usd_tech_bull and usd_rate_bear) or (usd_tech_bear and usd_rate_bull):
+        coherence_status = "MACRO_TECH_CONFLICT"
+        coherence_label = "クロスアセット乖離警戒 (チャートモメンタム vs 米国債金利)"
+        if usd_tech_bull and usd_rate_bear:
+            coherence_comment = (
+                "短期チャート(1h)はドル買い優勢ですが、米国債市場では債券買い(利回り低下)や為替との先行乖離が観測されています。"
+                "上値追いは利食い売りに押されやすいため、押し目・利回り再上昇の確認が重要になります。"
+            )
+        else:
+            coherence_comment = (
+                "短期チャートは軟調な一方、米長短金利は高止まり〜上昇基調を維持しており下値は支えられやすい構造です。"
+                "突っ込み売りによる急反発（踏み上げ）リスクに警戒が必要です。"
+            )
+    else:
+        coherence_status = "MIXED_CATALYST"
+        coherence_label = "複合材料バランス (金利・テクニカルの綱引き)"
+        coherence_comment = (
+            "米国債金利の方向性とテクニカル指標が部分的に交錯しており、直近のサポート／レジスタンスや"
+            "米金利の節目突破が次の明確なトレンドトリガーとなります。"
+        )
+
+    # 2. Macro Rate Insight Narrative
+    rate_insight = (
+        f"米10年債利回りは **{y10:.3f}%**（過去6ヶ月レンジ上位 **{pct_rank:.0f}%** / 6ヶ月比 **{y10_6m:+.1f}bp**, 1ヶ月比 **{y10_1m:+.1f}bp**, 1週間比 **{y10_1w:+.1f}bp**）、"
+        f"短期金利(3M)は **{y3m:.3f}%**（1ヶ月比 **{y3m_1m:+.1f}bp**）。"
+        f"イールドカーブ(10Y-3M: **{curve.get('spread_10y_3m', 0):+.3f}%**)は **{curve.get('regime_label', '')}**。"
+        f"また20日間のUSD/JPY相関係数は **{corr_20d:+.2f}** で、{div_label}。"
+    )
+
+    # 3. Nearest technical levels for conditional scenarios
+    nearest_res = sr_levels.get('nearest_res')
+    nearest_sup = sr_levels.get('nearest_sup')
+    res_str = f"{nearest_res:.{dec}f}" if nearest_res else f"{(curr_price + pred_info['expected_volatility_pips'] * 0.7 * pip_val):.{dec}f}"
+    sup_str = f"{nearest_sup:.{dec}f}" if nearest_sup else f"{(curr_price - pred_info['expected_volatility_pips'] * 0.7 * pip_val):.{dec}f}"
+
+    # 4. Conditional Scenarios (Base / Bull / Bear for the selected pair)
+    pips_delta = pred_info['estimated_pips_delta']
+    margin = pred_info['pips_margin']
+    target_p = pred_info['target_price']
+    upper_p = pred_info['target_price_upper']
+    lower_p = pred_info['target_price_lower']
+    direction = pred_info['direction']
+
+    if direction == 'UP':
+        base_prob = min(65, max(45, int(pred_info['confidence_pct'] * 0.68)))
+        bull_prob = 25
+        bear_prob = 100 - base_prob - bull_prob
+    elif direction == 'DOWN':
+        base_prob = min(65, max(45, int(pred_info['confidence_pct'] * 0.68)))
+        bear_prob = 25
+        bull_prob = 100 - base_prob - bear_prob
+    else:
+        base_prob = 50
+        bull_prob = 25
+        bear_prob = 25
+
+    pair_up_rate_cond = "米10年債利回りの再上昇(TLT下落)" if is_usdjpy else "米10年債利回りの低下(TLT上昇・米国債買い)"
+    pair_dn_rate_cond = "米長期金利の反落(米国債買い・TLT上昇)" if is_usdjpy else "米長期金利の上昇(米国債売り・ドル高)"
+
+    scenarios = [
+        {
+            'name': 'メインシナリオ (AI基本推論)',
+            'probability': base_prob,
+            'expected_pips': f"{pips_delta:+.1f} Pips",
+            'target_price': f"{target_p:.{dec}f}",
+            'condition': f"{coherence_label}を背景に、{pred_info['session_name'].split(' ')[0]}の流動性に沿った巡航推移。",
+        },
+        {
+            'name': '上振れシナリオ (Bull Case)',
+            'probability': bull_prob,
+            'expected_pips': f"{(pips_delta + margin):+.1f} Pips",
+            'target_price': f"{upper_p:.{dec}f}",
+            'condition': f"直近レジスタンス({res_str})明確上抜け ＋ {pair_up_rate_cond} が同時進行した場合。",
+        },
+        {
+            'name': '下振れシナリオ (Bear Case)',
+            'probability': bear_prob,
+            'expected_pips': f"{(pips_delta - margin):+.1f} Pips",
+            'target_price': f"{lower_p:.{dec}f}",
+            'condition': f"直近サポート({sup_str})割れ ＋ {pair_dn_rate_cond} による巻き戻しが発生した場合。",
+        },
+    ]
+
+    return {
+        'coherence_status': coherence_status,
+        'coherence_label': coherence_label,
+        'coherence_comment': coherence_comment,
+        'rate_insight': rate_insight,
+        'scenarios': scenarios,
+        'div_signal': div_sig,
+        'div_label': div_label,
+    }
+
+
 def compute_pips_prediction(
     df: pd.DataFrame,
     summary: dict,
@@ -46,15 +194,33 @@ def compute_pips_prediction(
     news_summary: dict,
     target_hours: float = 5.5,
     pair: str = 'USD/JPY',
-    base_time: datetime = None
+    base_time: datetime = None,
+    treasury: dict = None
 ) -> dict:
     """
-    Multi-factor predictive model for 5-6 hours forecast with regime-adaptive technical scoring.
+    5-Factor institutional predictive model for 5-6 hours forecast:
+    1. Technical Analysis (Regime-adaptive MA/Ichimoku/ADX/Oscillators/PA): ±35 pt
+    2. US Short/Long-Term Treasury Yields & Bond Flow Dynamics: ±25 pt
+    3. CME FedWatch Monetary Policy Expectations: ±20 pt
+    4. FX News Sentiment: ±10 pt
+    5. Short-term 6h Price Momentum: ±10 pt
     """
     if base_time is None:
         base_time = datetime.now(ZoneInfo('Asia/Tokyo'))
     elif base_time.tzinfo is None:
         base_time = base_time.replace(tzinfo=ZoneInfo('Asia/Tokyo'))
+
+    if treasury is None:
+        treasury = {
+            'us_bias_score': 0.0,
+            'yields': {'3M': 4.2, '5Y': 4.6, '10Y': 4.8, '30Y': 5.1},
+            'changes_bp': {},
+            'curve': {},
+            'bonds': {},
+            'fx_linkage': {},
+            'positioning': {},
+            'narrative': ''
+        }
 
     curr_price = summary['current_price']
     pip_val = summary['pip_value']
@@ -71,20 +237,22 @@ def compute_pips_prediction(
     expected_range_price = latest_atr * math.sqrt(target_hours) * vol_mult
     expected_range_pips = expected_range_price / pip_val
 
-    # 2. Advanced Technical Diagnostics (Ichimoku, ADX/DMI, Stochastics, Price Action)
+    # 2. Advanced Technical Diagnostics
     tech_diag = get_advanced_technical_summary(df, curr_price)
     sr_levels = find_support_resistance(df)
     latest = df.iloc[-1]
 
-    # --- Factor 1: Technical Score (-40 to +40, where + is USD bullish / JPY bearish) ---
-    tech_score = 0.0
+    # --- Factor 1: Technical Score (-35 to +35 in USD terms; for JPY/USD, note chart is JPY/USD!) ---
+    # IMPORTANT: `df` contains prices of `pair` (USD/JPY or JPY/USD).
+    # So `raw_pair_tech` reflects bullish/bearish for `pair`.
+    # We convert `raw_pair_tech` into USD-basis `tech_score` so all 5 factors are unified in USD terms!
+    raw_pair_tech = 0.0
     tech_details = []
 
     regime = tech_diag.get('regime', 'DEVELOPING_TREND')
     is_strong_trend = (regime in ['STRONG_UPTREND', 'STRONG_DOWNTREND'])
-    is_ranging = (regime == 'RANGE')
 
-    # A. Moving Averages Trend (SMA20, SMA50, EMA12 vs EMA26)
+    # A. Moving Averages Trend
     ma_bullish_count = 0
     if 'SMA20' in df.columns and curr_price > latest['SMA20']:
         ma_bullish_count += 1
@@ -94,180 +262,174 @@ def compute_pips_prediction(
         ma_bullish_count += 1
 
     if ma_bullish_count == 3:
-        tech_score += 10.0
+        raw_pair_tech += 9.0
         tech_details.append("移動平均線パーフェクトオーダー(強気整列)")
     elif ma_bullish_count >= 2:
-        tech_score += 5.0
+        raw_pair_tech += 4.5
     elif ma_bullish_count == 0:
-        tech_score -= 10.0
+        raw_pair_tech -= 9.0
         tech_details.append("移動平均線パーフェクトオーダー(弱気整列)")
     else:
-        tech_score -= 5.0
+        raw_pair_tech -= 4.5
 
-    # B. Ichimoku Kinko Hyo (一目均衡表: 雲・転換線・基準線)
+    # B. Ichimoku Kinko Hyo
     ichimoku_pos = tech_diag.get('ichimoku_pos')
     if ichimoku_pos == 'ABOVE_CLOUD':
-        tech_score += 6.0
+        raw_pair_tech += 5.5
         tech_details.append("一目均衡表: 雲の上で推移(強力な支持帯)")
     elif ichimoku_pos == 'BELOW_CLOUD':
-        tech_score -= 6.0
+        raw_pair_tech -= 5.5
         tech_details.append("一目均衡表: 雲の下で推移(上値重い抵抗帯)")
-    
-    if tech_diag.get('tenkan', 0) > tech_diag.get('kijun', 0):
-        tech_score += 4.0
-    else:
-        tech_score -= 4.0
 
-    # C. ADX & DMI Trend Strength & Direction
+    if tech_diag.get('tenkan', 0) > tech_diag.get('kijun', 0):
+        raw_pair_tech += 3.5
+    else:
+        raw_pair_tech -= 3.5
+
+    # C. ADX & DMI
     adx_val = tech_diag.get('adx', 20.0)
     plus_di = tech_diag.get('plus_di', 20.0)
     minus_di = tech_diag.get('minus_di', 20.0)
 
     if is_strong_trend:
         if plus_di > minus_di:
-            tech_score += 8.0
+            raw_pair_tech += 7.0
             tech_details.append(f"ADX {adx_val:.1f}: 強力な上昇トレンド発生中(+DI優勢)")
         else:
-            tech_score -= 8.0
+            raw_pair_tech -= 7.0
             tech_details.append(f"ADX {adx_val:.1f}: 強力な下降トレンド発生中(-DI優勢)")
 
-    # D. Oscillator Dynamics (RSI & Slow Stochastics) - Adaptive to Market Regime
+    # D. Oscillators (RSI & Slow Stochastics) - Regime-Adaptive
     rsi_val = latest.get('RSI14', 50.0)
     stoch_k = tech_diag.get('stoch_k', 50.0)
     stoch_d = tech_diag.get('stoch_d', 50.0)
 
     if is_strong_trend:
-        # In a strong trend, overbought/oversold indicates strong continuation momentum (Bandwalk)
         if plus_di > minus_di:
             if rsi_val >= 55.0:
-                tech_score += 5.0
+                raw_pair_tech += 4.0
             if stoch_k > stoch_d:
-                tech_score += 4.0
+                raw_pair_tech += 3.5
         else:
             if rsi_val <= 45.0:
-                tech_score -= 5.0
+                raw_pair_tech -= 4.0
             if stoch_k < stoch_d:
-                tech_score -= 4.0
+                raw_pair_tech -= 3.5
     else:
-        # In range or developing trend, standard mean-reversion rules apply
         if rsi_val > 70.0:
-            tech_score -= 7.0
+            raw_pair_tech -= 6.0
             tech_details.append("RSI 70超(過熱・短期反落警戒)")
         elif rsi_val < 30.0:
-            tech_score += 7.0
+            raw_pair_tech += 6.0
             tech_details.append("RSI 30未満(売られすぎ・自律反発期待)")
         elif rsi_val > 52.0:
-            tech_score += 3.0
+            raw_pair_tech += 2.5
         elif rsi_val < 48.0:
-            tech_score -= 3.0
+            raw_pair_tech -= 2.5
 
-        # Slow Stochastics crossover
         if stoch_k > 80.0:
-            tech_score -= 5.0
+            raw_pair_tech -= 4.0
         elif stoch_k < 20.0:
-            tech_score += 5.0
+            raw_pair_tech += 4.0
         elif (stoch_k > stoch_d) and (stoch_k < 75.0):
-            tech_score += 4.0
+            raw_pair_tech += 3.5
         elif (stoch_k < stoch_d) and (stoch_k > 25.0):
-            tech_score -= 4.0
+            raw_pair_tech -= 3.5
 
-    # E. MACD Momentum
+    # E. MACD
     macd_hist = latest.get('MACD_Hist', 0.0)
     if not pd.isna(macd_hist):
-        if macd_hist > 0:
-            tech_score += 5.0
-        else:
-            tech_score -= 5.0
+        raw_pair_tech += 4.5 if macd_hist > 0 else -4.5
 
-    # F. Bollinger Band Bandwalk / Squeeze
+    # F. Bollinger Bandwalk
     bb_state = tech_diag.get('bb_state')
     if bb_state == 'BANDWALK_UP':
-        tech_score += 4.0
+        raw_pair_tech += 3.5
         tech_details.append("ボリンジャーバンド: 上方バンドウォーク継続")
     elif bb_state == 'BANDWALK_DOWN':
-        tech_score -= 4.0
+        raw_pair_tech -= 3.5
         tech_details.append("ボリンジャーバンド: 下方バンドウォーク継続")
 
-    # G. Price Action (Candle wicks / Engulfing)
+    # G. Price Action
     pa = tech_diag.get('price_action', {})
     if pa.get('score_bias', 0.0) != 0.0:
-        tech_score += pa['score_bias']
+        raw_pair_tech += pa['score_bias'] * 0.85
         tech_details.append(f"ローソク足形状: {pa['pattern']}")
 
-    # Clamp technical score to [-40, +40]
-    tech_score = max(-40.0, min(40.0, tech_score))
+    raw_pair_tech = max(-35.0, min(35.0, raw_pair_tech))
+    # Unify into USD-bias terms for composite_usd_score
+    tech_score = raw_pair_tech if is_usdjpy else -raw_pair_tech
 
-    # 3. Factor 2: FedWatch Score (-30 to +30)
-    fed_bias = fedwatch.get('us_bias_score', 0.0)  # -1.0 to +1.0
-    fed_score = fed_bias * 30.0
+    # --- Factor 2: US Long/Short Interest Rates & Treasury Dynamics (-25 to +25) ---
+    treasury_bias = treasury.get('us_bias_score', 0.0)
+    treasury_score = max(-25.0, min(25.0, treasury_bias * 25.0))
 
-    # 4. Factor 3: News Sentiment Score (-15 to +15)
-    news_bias = news_summary.get('avg_score', 0.0)  # -1.0 to +1.0
-    news_score = news_bias * 15.0
+    # --- Factor 3: CME FedWatch Monetary Policy Score (-20 to +20) ---
+    fed_bias = fedwatch.get('us_bias_score', 0.0)
+    fed_score = max(-20.0, min(20.0, fed_bias * 20.0))
 
-    # 5. Factor 4: Short-term Momentum (-15 to +15)
-    momentum_score = 0.0
+    # --- Factor 4: News Sentiment Score (-10 to +10) ---
+    news_bias = news_summary.get('avg_score', 0.0)
+    news_score = max(-10.0, min(10.0, news_bias * 10.0))
+
+    # --- Factor 5: Short-term 6h Price Momentum (-10 to +10 in USD terms) ---
+    raw_pair_momentum = 0.0
     if len(df) >= 7:
-        past_6h_change = (curr_price - df['Close'].iloc[-7]) / pip_val
-        momentum_score = max(-15.0, min(15.0, past_6h_change * 0.3))
+        past_6h_change = float((curr_price - df['Close'].iloc[-7]) / pip_val)
+        raw_pair_momentum = max(-10.0, min(10.0, past_6h_change * 0.25))
+    momentum_score = float(raw_pair_momentum if is_usdjpy else -raw_pair_momentum)
 
     # Total USD Composite Bias (-100 to +100)
-    composite_usd_score = tech_score + fed_score + news_score + momentum_score
+    composite_usd_score = tech_score + treasury_score + fed_score + news_score + momentum_score
     composite_usd_score = max(-100.0, min(100.0, composite_usd_score))
 
-    # If pair is JPY/USD, reverse the bias since JPY is base currency
-    if not is_usdjpy:
-        pair_composite_score = -composite_usd_score
-    else:
-        pair_composite_score = composite_usd_score
-
-    # Normalized direction weight: -1.0 to +1.0
+    # Convert to selected pair bias
+    pair_composite_score = composite_usd_score if is_usdjpy else -composite_usd_score
     norm_weight = pair_composite_score / 100.0
 
     # Determine Direction
-    if norm_weight >= 0.18:
+    if norm_weight >= 0.16:
         direction = 'UP'
         direction_label = '上昇優勢 (UP)'
-        direction_color = '#00E676'  # Neon Green
+        direction_color = '#00E676'
         direction_arrow = '▲'
-    elif norm_weight <= -0.18:
+    elif norm_weight <= -0.16:
         direction = 'DOWN'
         direction_label = '下落優勢 (DOWN)'
-        direction_color = '#FF5252'  # Coral Red
+        direction_color = '#FF5252'
         direction_arrow = '▼'
     else:
         direction = 'NEUTRAL'
         direction_label = 'もみ合い / レンジ (NEUTRAL)'
-        direction_color = '#FFD700'  # Gold
+        direction_color = '#FFD700'
         direction_arrow = '▶'
 
     # Expected Pips calculation
     drift_factor = 0.62 if is_strong_trend else 0.55
     estimated_pips_delta = norm_weight * expected_range_pips * drift_factor
-
     if direction == 'NEUTRAL':
-        estimated_pips_delta = norm_weight * (expected_range_pips * 0.2)
+        estimated_pips_delta = norm_weight * (expected_range_pips * 0.22)
 
-    # Uncertainty / Standard error around estimate (± Pips)
     pips_margin = expected_range_pips * 0.42
-
-    # Target price calculation
     target_price = curr_price + (estimated_pips_delta * pip_val)
     target_price_upper = curr_price + ((estimated_pips_delta + pips_margin) * pip_val)
     target_price_lower = curr_price + ((estimated_pips_delta - pips_margin) * pip_val)
 
-    # Confidence calculation:
-    # High if technical, fedwatch, and news point in the same direction, boosted by strong ADX trend
-    factors_aligned = (
-        (tech_score > 0 and fed_score >= 0 and news_score >= 0) or
-        (tech_score < 0 and fed_score <= 0 and news_score <= 0)
+    # Confidence calculation across Technical, US Treasury, FedWatch
+    core_aligned = (
+        (tech_score > 0 and treasury_score >= 0 and fed_score >= 0) or
+        (tech_score < 0 and treasury_score <= 0 and fed_score <= 0)
     )
-    base_conf = 62 + abs(norm_weight) * 30
-    if factors_aligned:
-        base_conf += 6
+    tech_rate_conflict = (tech_score > 6 and treasury_score < -4) or (tech_score < -6 and treasury_score > 4)
+
+    base_conf = 62 + abs(norm_weight) * 28
+    if core_aligned:
+        base_conf += 7
     if is_strong_trend:
         base_conf += 4
-    confidence_pct = min(94, max(54, int(base_conf)))
+    if tech_rate_conflict:
+        base_conf -= 6
+    confidence_pct = min(94, max(52, int(base_conf)))
 
     # Risk-Reward entry / stop / tp recommendations
     if direction == 'UP':
@@ -289,24 +451,9 @@ def compute_pips_prediction(
         tp_price = curr_price + (take_profit_pips * pip_val)
         sl_price = curr_price - (stop_loss_pips * pip_val)
 
-    # Detailed qualitative rationale builder
-    reasons = []
-    t_dir = '強気(買いシグナル)' if tech_score > 0 else ('弱気(売りシグナル)' if tech_score < 0 else '中立')
-    reasons.append(f"【テクニカル総合 ({tech_score:+.1f}pt)】{tech_diag.get('regime_label', '')}。{t_dir}。")
-    if tech_details:
-        reasons.append("【テクニカル詳細根拠】" + " / ".join(tech_details[:3]))
-
-    reasons.append(f"【FedWatch金利観測 ({fed_score:+.1f}pt)】次回FOMCスタンス: 『{fedwatch.get('stance', '中立')}』。")
-
-    if abs(news_score) > 2.5:
-        n_dir = 'ドル高・円安優勢' if news_score > 0 else 'ドル安・円高優勢'
-        reasons.append(f"【最新ニュースセンチメント ({news_score:+.1f}pt)】為替速報バイアス: 『{n_dir}』。")
-
-    reasons.append(f"【市場セッション & ATR】{session_name}。1h-ATR({latest_atr:.{summary['decimal_places']}f})基準で{target_hours}hの想定変動幅は約±{expected_range_pips:.1f} Pips。")
-
     target_time = base_time + timedelta(hours=target_hours)
 
-    return {
+    pred_core = {
         'target_hours': target_hours,
         'base_time': base_time,
         'target_time': target_time,
@@ -333,9 +480,56 @@ def compute_pips_prediction(
         'stop_loss_pips': stop_loss_pips,
         'tp_price': tp_price,
         'sl_price': sl_price,
+    }
+
+    # Build Cross-Asset AI Reasoning & Probabilistic Scenarios
+    ai_reasoning = _build_cross_asset_reasoning(
+        tech_score=tech_score,
+        treasury_score=treasury_score,
+        fed_score=fed_score,
+        news_score=news_score,
+        momentum_score=momentum_score,
+        tech_diag=tech_diag,
+        treasury=treasury,
+        sr_levels=sr_levels,
+        summary=summary,
+        pred_info=pred_core,
+        is_usdjpy=is_usdjpy
+    )
+
+    # Detailed qualitative rationale builder
+    reasons = []
+    pair_tech_score = raw_pair_tech
+    t_dir = '強気(買いシグナル)' if pair_tech_score > 0 else ('弱気(売りシグナル)' if pair_tech_score < 0 else '中立')
+    reasons.append(f"【高度テクニカル (USD寄与 {tech_score:+.1f}pt)】{tech_diag.get('regime_label', '')}。{pair}は{t_dir}。")
+    if tech_details:
+        reasons.append("【チャート構造根拠】" + " / ".join(tech_details[:3]))
+
+    yields = treasury.get('yields', {})
+    chg = treasury.get('changes_bp', {})
+    curve = treasury.get('curve', {})
+    reasons.append(
+        f"【米国長短金利・米国債 (USD寄与 {treasury_score:+.1f}pt)】"
+        f"米10年債 {yields.get('10Y', 0):.3f}% (1W: {chg.get('10Y_1w', 0):+.1f}bp / 6M: {chg.get('10Y_6m', 0):+.1f}bp)、"
+        f"米3M {yields.get('3M', 0):.3f}%。{curve.get('regime_label', '')}。"
+    )
+    if ai_reasoning.get('div_label'):
+        reasons.append(f"【金利×為替 相関推論】{ai_reasoning['div_label']}")
+
+    reasons.append(f"【FedWatch金利観測 (USD寄与 {fed_score:+.1f}pt)】次回FOMCスタンス: 『{fedwatch.get('stance', '中立')}』。")
+
+    if abs(news_score) > 2.0:
+        n_dir = 'ドル高・円安優勢' if news_score > 0 else 'ドル安・円高優勢'
+        reasons.append(f"【為替ニュース動向 (USD寄与 {news_score:+.1f}pt)】ヘッドライン感情: 『{n_dir}』。")
+
+    reasons.append(f"【市場流動性 & ATR】{session_name}。1h-ATR({latest_atr:.{summary['decimal_places']}f})基準で{target_hours}h想定幅は約±{expected_range_pips:.1f} Pips。")
+
+    pred_core.update({
         'tech_diag': tech_diag,
+        'ai_reasoning': ai_reasoning,
         'scores': {
             'technical': round(tech_score, 1),
+            'treasury': round(treasury_score, 1),
             'fedwatch': round(fed_score, 1),
             'news': round(news_score, 1),
             'momentum': round(momentum_score, 1),
@@ -343,7 +537,8 @@ def compute_pips_prediction(
             'composite_pair': round(pair_composite_score, 1)
         },
         'reasons': reasons
-    }
+    })
+    return pred_core
 
 
 def generate_llm_insight(
@@ -351,11 +546,12 @@ def generate_llm_insight(
     summary: dict,
     fedwatch: dict,
     news_items: list[dict],
+    treasury: dict = None,
     api_key: str = None
 ) -> str:
     """
-    Generates an expert macro-strategist forecast report.
-    Uses Gemini API if key is provided, otherwise generates structured expert report.
+    Generates an expert macro-strategist forecast report synthesizing
+    US Treasury yield trajectories, yield curve regime, FedWatch, News, and Technicals.
     """
     pair = pred['pair']
     target_hours = pred['target_hours']
@@ -363,6 +559,17 @@ def generate_llm_insight(
     pips = pred['estimated_pips_delta']
     direction = pred['direction_label']
     tech_diag = pred.get('tech_diag', {})
+    ai_reasoning = pred.get('ai_reasoning', {})
+    scores = pred.get('scores', {})
+
+    if treasury is None:
+        treasury = {}
+    yields = treasury.get('yields', {})
+    chg = treasury.get('changes_bp', {})
+    curve = treasury.get('curve', {})
+    bonds = treasury.get('bonds', {})
+    fx_link = treasury.get('fx_linkage', {})
+    pos = treasury.get('positioning', {})
 
     news_snippets = "\n".join([f"- {n['title']} ({n['source']})" for n in news_items[:5]])
 
@@ -375,29 +582,42 @@ def generate_llm_insight(
             model = genai.GenerativeModel('gemini-2.5-flash')
 
             prompt = f"""
-あなたはFXチーフマクロストラテジストです。
-以下の高度な実データ（一目均衡表、ADXトレンド強度、ストキャスティクス、CME FedWatch、最新ニュース速報、複合予測モデル結果）に基づき、
-今後 {target_hours}時間後の {pair} の相場予測と詳細な戦術レポートをプロフェッショナルな日本語で作成してください。
+あなたは機関投資家向けFXチーフマクロストラテジスト兼クオンツアナリストです。
+以下の実データ（米国長短金利・米国債の過去推移、イールドカーブ構造、USD/JPYとの相関係数と乖離、一目均衡表・ADX・オシレーター、CME FedWatch、最新ニュース速報、5因子推論モデル結果）を統合的に読み解き、
+今後 {target_hours}時間後の {pair} の精密な相場推論レポートを作成してください。
 
-【対象市場データ】
-- 通貨ペア: {pair}
-- 現在レート: {curr_price:.{summary['decimal_places']}f}
-- 予測時間枠: {target_hours}時間後（目標時刻: {pred['target_time_str']}）
-- 統計予測モデル結果: 方向={direction}, 想定変動Pips={pips:+.1f} Pips (レンジ: {pred['min_pips_delta']:+.1f}〜{pred['max_pips_delta']:+.1f} Pips), 信頼度={pred['confidence_pct']}%
-- テクニカル相場レジーム: {tech_diag.get('regime_label', '未定')} ({tech_diag.get('regime_desc', '')})
-- 一目均衡表: {tech_diag.get('ichimoku_pos_label', '未定')}, {tech_diag.get('tk_cross_label', '')}
-- ストキャスティクス & RSI: {tech_diag.get('stoch_status', '')}
-- CME FedWatch次回会合: {fedwatch.get('next_meeting_date')} (現在金利: {fedwatch.get('current_target')}, 据置確率={fedwatch.get('hold_prob')}%, 利下げ確率={fedwatch.get('cut_prob')}%, 利上げ確率={fedwatch.get('hike_prob')}%)
-- 現在の市場セッション: {pred['session_name']}
-- 直近のヘッドラインニュース:
+【1. 対象市場・統計推論データ】
+- 通貨ペア: {pair} / 現在レート: {curr_price:.{summary['decimal_places']}f}
+- 予測ホライズン: {target_hours}時間後 ({pred['target_time_str']})
+- 5因子モデル推論: {direction}, 予想変動={pips:+.1f} Pips (想定レンジ: {pred['min_pips_delta']:+.1f}〜{pred['max_pips_delta']:+.1f} Pips), 信頼度={pred['confidence_pct']}%
+- 各因子寄与度 (USD基準): テクニカル={scores.get('technical', 0):+.1f}pt, 米国長短金利・国債={scores.get('treasury', 0):+.1f}pt, FedWatch={scores.get('fedwatch', 0):+.1f}pt, ニュース={scores.get('news', 0):+.1f}pt, モメンタム={scores.get('momentum', 0):+.1f}pt
+- クロスアセット整合性判定: {ai_reasoning.get('coherence_label', '')}
+
+【2. 米国長短金利 & 米国債の歴史的推移データ】
+- 3ヶ月短期金利(^IRX): {yields.get('3M', 0):.3f}% (1W: {chg.get('3M_1w', 0):+.1f}bp / 1M: {chg.get('3M_1m', 0):+.1f}bp / 6M: {chg.get('3M_6m', 0):+.1f}bp)
+- 5年中長期金利(^FVX): {yields.get('5Y', 0):.3f}% (1W: {chg.get('5Y_1w', 0):+.1f}bp / 1M: {chg.get('5Y_1m', 0):+.1f}bp)
+- 10年長期金利(^TNX): {yields.get('10Y', 0):.3f}% (1D: {chg.get('10Y_1d', 0):+.1f}bp / 1W: {chg.get('10Y_1w', 0):+.1f}bp / 1M: {chg.get('10Y_1m', 0):+.1f}bp / 3M: {chg.get('10Y_3m', 0):+.1f}bp / 6M: {chg.get('10Y_6m', 0):+.1f}bp)
+- 10年債利回りの過去6ヶ月位置: 下限{pos.get('10Y_min_6m', 0):.2f}% 〜 上限{pos.get('10Y_max_6m', 0):.2f}% の上位 {pos.get('10Y_pct_rank', 50):.0f}%
+- 30年超長期金利(^TYX): {yields.get('30Y', 0):.3f}%
+- イールドカーブ(10Y-3Mスプレッド): {curve.get('spread_10y_3m', 0):+.3f}% ({curve.get('shape', '')}) | レジーム: {curve.get('regime_label', '')}
+- 米国債価格/先物: TLT={bonds.get('TLT_price', 0)} (1W: {bonds.get('TLT_1w_pct', 0):+.2f}%, 1M: {bonds.get('TLT_1m_pct', 0):+.2f}%), 10年債先物ZN=F 1D: {bonds.get('ZN_1d_pct', 0):+.2f}%, 2年債先物ZT=F 1D: {bonds.get('ZT_1d_pct', 0):+.2f}% ({bonds.get('flow_label', '')})
+- USD/JPYとの連動性: 20日相関={fx_link.get('corr_20d', 0):+.2f}, 60日相関={fx_link.get('corr_60d', 0):+.2f} | {fx_link.get('divergence_label', '')}
+
+【3. テクニカル & FedWatch & ニュース】
+- 相場レジーム: {tech_diag.get('regime_label', '')} ({tech_diag.get('regime_desc', '')})
+- 一目均衡表: {tech_diag.get('ichimoku_pos_label', '')}, {tech_diag.get('tk_cross_label', '')}
+- オシレーター: {tech_diag.get('stoch_status', '')} / {tech_diag.get('bb_state_label', '')}
+- CME FedWatch次回会合({fedwatch.get('next_meeting_date')}): 据置={fedwatch.get('hold_prob')}%, 利下げ={fedwatch.get('cut_prob')}%, 利上げ={fedwatch.get('hike_prob')}%
+- セッション: {pred['session_name']}
+- ヘッドライン:
 {news_snippets}
 
 【出力構成】
-1. 【{target_hours}時間後 エグゼクティブ・サマリー】（結論、方向性、ターゲットレート）
-2. 【ファンダメンタルズ & FedWatch分析】（米金利動向・日銀思惑が及ぼす影響）
-3. 【テクニカル構造診断 (一目均衡表・ADX・オシレーター)】（トレンド継続性や上値下値の節目）
-4. 【リスク管理 & トレーディング戦略】（推奨アクション、利確・損切りの目安Pips）
-端的に、説得力のある論理的なトーンで記述してください。
+1. 【{target_hours}時間後 AIエグゼクティブ結論】（方向性、ターゲット価格、各因子の整合性評価）
+2. 【米国長短金利・米国債推移からのマクロ推論】（過去6ヶ月〜直近1週間の金利軌道、イールドカーブのスティープ/フラット解釈、TLT/先物需給、金利と為替の乖離・キャッチアップ余地の深掘り）
+3. 【テクニカル構造 & FedWatchの織り込み】（一目均衡表・ADXとFOMC期待の噛み合い）
+4. 【シナリオ分岐 & 戦術プラン】（メイン／上振れ／下振れ条件とTP・SL管理）
+論理的かつ洞察に富んだ日本語で記述してください。
 """
             response = model.generate_content(prompt)
             if response and response.text:
@@ -405,30 +625,33 @@ def generate_llm_insight(
         except Exception:
             pass
 
-    # Built-in Intelligent Macro-Strategist Report Generator
+    # Built-in Intelligent Multi-Factor AI Strategist Report Generator
+    scenarios_md = "\n".join([
+        f"- **{sc['name']} (確率目安 {sc['probability']}%)**: 目標 **{sc['target_price']}** ({sc['expected_pips']}) — {sc['condition']}"
+        for sc in ai_reasoning.get('scenarios', [])
+    ])
+
     report_lines = [
-        f"### 🎯 【{target_hours}時間後 エグゼクティブ・サマリー】",
-        f"- **分析起点**: {pred['base_time_str']} (現時点) ➡️ **到達目標時刻**: **{pred['target_time_str']}** ({target_hours}時間後)",
-        f"- **予測方向**: **{direction}**",
-        f"- **推定変動幅**: **{pips:+.1f} Pips** (想定レンジ: **{pred['min_pips_delta']:+.1f} Pips** 〜 **{pred['max_pips_delta']:+.1f} Pips**)",
-        f"- **推定ターゲット価格**: **{pred['target_price']:.{summary['decimal_places']}f}** (到達見込み: **{pred['target_time_str']}**)",
-        f"- **モデル総合信頼度**: **{pred['confidence_pct']}%**",
+        f"### 🎯 【{target_hours}時間後 AI総合推論サマリー】",
+        f"- **分析起点**: {pred['base_time_str']} ➡️ **到達目標時刻**: **{pred['target_time_str']}**",
+        f"- **推論方向**: **{direction}** | **推定変動幅**: **{pips:+.1f} Pips** (想定レンジ: **{pred['min_pips_delta']:+.1f} 〜 {pred['max_pips_delta']:+.1f} Pips**)",
+        f"- **予想ターゲット価格**: **{pred['target_price']:.{summary['decimal_places']}f}** | **モデル信頼度**: **{pred['confidence_pct']}%**",
+        f"- **クロスアセット整合性**: **{ai_reasoning.get('coherence_label', '')}** — {ai_reasoning.get('coherence_comment', '')}",
         "",
-        "### 🏛️ 【FedWatch & 金融政策ファンダメンタルズ分析】",
-        f"- 次回FOMC（予定: {fedwatch.get('next_meeting_date', '未定')}）における金利織り込みは、現状ターゲット **{fedwatch.get('current_target')}** に対し、**据え置き確率 {fedwatch.get('hold_prob')}%** / **利下げ確率 {fedwatch.get('cut_prob')}%** となっています。",
-        f"- 金融政策スタンス: 『**{fedwatch.get('stance')}**』。{fedwatch.get('summary_text')}",
+        "### 🇺🇸 【米国長短金利・米国債推移のAI解読】",
+        f"- {treasury.get('narrative', '')}",
+        f"- **米国債需給 & 先物フロー**: 長期国債ETF(TLT)は週間 **{bonds.get('TLT_1w_pct', 0):+.2f}%** / 月間 **{bonds.get('TLT_1m_pct', 0):+.2f}%**、10年債先物(ZN=F)直近 **{bonds.get('ZN_1d_pct', 0):+.2f}%**、2年債先物(ZT=F)直近 **{bonds.get('ZT_1d_pct', 0):+.2f}%**。判定: **{bonds.get('flow_label', '')}**。",
+        f"- **金利×為替 相関・乖離推論**: 過去20日のUSD/JPYと米10年債利回りの相関係数は **{fx_link.get('corr_20d', 0):+.2f}**。{fx_link.get('divergence_label', '')}（米国債因子USD寄与度: **{scores.get('treasury', 0):+.1f} pt**）。",
         "",
-        "### 📐 【高度テクニカル構造診断 (一目均衡表・ADX・オシレーター)】",
-        f"- **相場環境レジーム**: **{tech_diag.get('regime_label', '判定中')}** ({tech_diag.get('regime_desc', '')})",
-        f"- **一目均衡表**: **{tech_diag.get('ichimoku_pos_label', '')}** / 転換線・基準線は **{tech_diag.get('tk_cross_label', '')}**",
-        f"- **オシレーター**: ストキャスティクスは **{tech_diag.get('stoch_status', '')}**、ボリンジャーは **{tech_diag.get('bb_state_label', '')}**",
-        f"- テクニカル寄与度は **{pred['scores']['technical']:+.1f} pt** で推移し、現在のトレンド・モメンタムと強く同期しています。",
+        "### 🏛️ 【CME FedWatch & 高度テクニカル構造】",
+        f"- **FOMC織り込み ({fedwatch.get('next_meeting_date', '未定')})**: 据置 **{fedwatch.get('hold_prob')}%** / 利下げ **{fedwatch.get('cut_prob')}%** / 利上げ **{fedwatch.get('hike_prob')}%** — {fedwatch.get('stance')}",
+        f"- **相場レジーム & 一目均衡表**: **{tech_diag.get('regime_label', '')}** / **{tech_diag.get('ichimoku_pos_label', '')}** ({tech_diag.get('tk_cross_label', '')})",
+        f"- **オシレーター**: {tech_diag.get('stoch_status', '')} / {tech_diag.get('bb_state_label', '')}",
         "",
-        "### 💡 【推奨トレード戦略 & リスク管理】",
-        f"- **推奨スタンス**: **{pred['recommended_action']}**",
-        f"- **利確目標 (TP)**: 現在値から **{pred['take_profit_pips']} Pips** ({pred['tp_price']:.{summary['decimal_places']}f})",
-        f"- **損切り目安 (SL)**: 現在値から **{pred['stop_loss_pips']} Pips** ({pred['sl_price']:.{summary['decimal_places']}f})",
-        f"- **想定ボラティリティ**: 1時間足ATRから換算した5〜6時間の標準変動幅は **約 ±{pred['expected_volatility_pips']:.1f} Pips** です。"
+        "### 🔀 【AI 条件付きシナリオ分岐 & トレード戦略】",
+        scenarios_md,
+        "",
+        f"- **推奨アクション**: **{pred['recommended_action']}** | **利確(TP)**: `+{pred['take_profit_pips']} Pips` ({pred['tp_price']:.{summary['decimal_places']}f}) / **損切り(SL)**: `-{pred['stop_loss_pips']} Pips` ({pred['sl_price']:.{summary['decimal_places']}f})"
     ]
 
     return "\n".join(report_lines)

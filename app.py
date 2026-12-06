@@ -14,6 +14,7 @@ from data_fetcher import fetch_pair_data, PAIR_CONFIG
 from technical import compute_technical_indicators, find_support_resistance, get_advanced_technical_summary
 from fedwatch_fetcher import fetch_fedwatch_analysis
 from news_fetcher import fetch_latest_fx_news
+from treasury_fetcher import fetch_treasury_analysis
 from brain_engine import compute_pips_prediction, generate_llm_insight
 
 # 1. Page Configuration
@@ -167,7 +168,7 @@ with st.sidebar:
     refresh_button = st.button("🔄 最新データを取得・再推論", use_container_width=True, type="primary")
     now_jst_init = datetime.now(ZoneInfo('Asia/Tokyo'))
     st.caption(f"起動/分析時刻: {now_jst_init.strftime('%Y-%m-%d %H:%M:%S JST')}")
-    st.info("💡 一目均衡表・ADX/DMI・FedWatch・為替速報をリアルタイム統合解析中")
+    st.info("💡 米国長短金利・米国債推移・一目均衡表・ADX・FedWatchをリアルタイム統合推論中")
 
 
 # 3. Data Ingestion & Brain Computation
@@ -178,15 +179,16 @@ def load_raw_market_data(pair: str):
     sr_levels = find_support_resistance(df)
     fedwatch = fetch_fedwatch_analysis()
     news_items, news_summary = fetch_latest_fx_news(limit=12)
-    return df, summary, sr_levels, fedwatch, news_items, news_summary
+    treasury = fetch_treasury_analysis(period='6mo')
+    return df, summary, sr_levels, fedwatch, news_items, news_summary, treasury
 
 
 if refresh_button:
     st.cache_data.clear()
 
-with st.spinner("最新為替レート、FedWatch金利確率、高度テクニカル指標を取得し、AI頭脳で分析中..."):
+with st.spinner("最新為替レート、米国長短金利・米国債推移、FedWatch、高度テクニカルを統合し、AI頭脳で推論中..."):
     try:
-        df, summary, sr_levels, fedwatch, news_items, news_summary = load_raw_market_data(pair_selection)
+        df, summary, sr_levels, fedwatch, news_items, news_summary, treasury = load_raw_market_data(pair_selection)
         
         # 起動時点（現時点）の日本時間を確実に基準として5〜6時間後をリアルタイム推論
         now_jst = datetime.now(ZoneInfo('Asia/Tokyo'))
@@ -197,7 +199,8 @@ with st.spinner("最新為替レート、FedWatch金利確率、高度テクニ�
             news_summary=news_summary,
             target_hours=target_hours,
             pair=pair_selection,
-            base_time=now_jst
+            base_time=now_jst,
+            treasury=treasury
         )
     except Exception as e:
         st.error(f"データ取得中にエラーが発生しました: {e}")
@@ -285,7 +288,7 @@ st.markdown(f"""
                 {pred['confidence_pct']}%
             </div>
             <div style="font-size: 0.8rem; color: #94a3b8;">
-                高度テクニカル・Fed・ニュースの一致度
+                米国債金利・高度テクニカル・Fedの一致度
             </div>
         </div>
         <div>
@@ -538,41 +541,315 @@ fig.update_xaxes(
 st.plotly_chart(fig, use_container_width=True)
 
 
-# 7. Deep Multi-Factor Tabs (Brain, FedWatch, News, Technicals)
-tab_brain, tab_tech, tab_fed, tab_news = st.tabs([
-    "🧠 かしこい頭脳 AI分析レポート",
+# 7. Deep Multi-Factor Tabs (Brain, US Treasury/Rates, Technicals, FedWatch, News)
+tab_brain, tab_treasury, tab_tech, tab_fed, tab_news = st.tabs([
+    "🧠 かしこい頭脳 AI推論レポート",
+    "🇺🇸 米国長短金利・米国債推移",
     "📐 高度テクニカル分析 & レジーム",
     "🏛️ CME FedWatch 金利観測",
     "📰 最新為替ニュース & センチメント"
 ])
 
 tech_diag = pred.get('tech_diag', {})
+ai_reasoning = pred.get('ai_reasoning', {})
 
 with tab_brain:
-    col_b1, col_b2 = st.columns([1.8, 1.2])
+    col_b1, col_b2 = st.columns([1.75, 1.25])
     
     with col_b1:
-        st.markdown("#### 📝 AIストラテジストによる総合相場診断")
-        ai_insight = generate_llm_insight(pred, summary, fedwatch, news_items, api_key=gemini_key)
+        st.markdown("#### 📝 AIマクロストラテジスト 総合推論レポート")
+        ai_insight = generate_llm_insight(pred, summary, fedwatch, news_items, treasury=treasury, api_key=gemini_key)
         st.markdown(ai_insight)
     
     with col_b2:
-        st.markdown("#### ⚖️ 各ファクターの寄与度スコア")
+        st.markdown("#### ⚖️ 5因子モデルのUSD寄与度スコア")
         scores = pred['scores']
         
         score_df = pd.DataFrame([
-            {"ファクター": "高度テクニカル総合 (一目/ADX/MA/オシレーター)", "寄与度": scores['technical'], "配分レンジ": "±40 pt"},
-            {"ファクター": "FedWatch金融政策 (次回FOMC)", "寄与度": scores['fedwatch'], "配分レンジ": "±30 pt"},
-            {"ファクター": "ニュースセンチメント (為替速報)", "寄与度": scores['news'], "配分レンジ": "±15 pt"},
-            {"ファクター": "直近モメンタム (過去6時間推移)", "寄与度": scores['momentum'], "配分レンジ": "±15 pt"},
+            {"ファクター": "高度テクニカル総合 (一目/ADX/MA/オシレーター)", "寄与度": scores['technical'], "配分レンジ": "±35 pt"},
+            {"ファクター": "米国長短金利・米国債推移 (3M〜30Y/TLT/相関)", "寄与度": scores.get('treasury', 0.0), "配分レンジ": "±25 pt"},
+            {"ファクター": "FedWatch金融政策 (次回FOMC)", "寄与度": scores['fedwatch'], "配分レンジ": "±20 pt"},
+            {"ファクター": "ニュースセンチメント (為替速報)", "寄与度": scores['news'], "配分レンジ": "±10 pt"},
+            {"ファクター": "直近モメンタム (過去6時間推移)", "寄与度": scores['momentum'], "配分レンジ": "±10 pt"},
             {"ファクター": "総合USDバイアス", "寄与度": scores['composite_usd'], "配分レンジ": "±100 pt"}
         ])
         
         st.dataframe(score_df, use_container_width=True, hide_index=True)
-        
+
+        st.markdown(f"""
+        <div class="tech-box" style="margin-top: 12px;">
+            <div class="metric-title">🧠 クロスアセット整合性判定</div>
+            <div style="font-size: 1.05rem; font-weight: 700; color: #38bdf8; margin-bottom: 4px;">
+                {ai_reasoning.get('coherence_label', '分析中')}
+            </div>
+            <div style="font-size: 0.85rem; color: #cbd5e1;">
+                {ai_reasoning.get('coherence_comment', '')}
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+
+        if ai_reasoning.get('scenarios'):
+            st.markdown("##### 🔀 条件付きシナリオ確率推論")
+            sc_df = pd.DataFrame([
+                {
+                    "シナリオ": sc['name'],
+                    "確率目安": f"{sc['probability']}%",
+                    "予想Pips": sc['expected_pips'],
+                    "ターゲット": sc['target_price'],
+                }
+                for sc in ai_reasoning['scenarios']
+            ])
+            st.dataframe(sc_df, use_container_width=True, hide_index=True)
+
         st.markdown("##### 🔍 推論の判断根拠サマリー")
         for reason in pred['reasons']:
             st.markdown(f"- {reason}")
+
+with tab_treasury:
+    st.markdown("#### 🇺🇸 米国長短金利・米国債の過去推移 & 為替連動分析")
+    st.caption(f"基準データ最終日: {treasury.get('last_date', 'N/A')} | 米国債要因 USDバイアススコア: {treasury.get('us_bias_score', 0.0):+.3f} (寄与度 {pred['scores'].get('treasury', 0.0):+.1f} / ±25 pt)")
+
+    t_yields = treasury.get('yields', {})
+    t_chg = treasury.get('changes_bp', {})
+    t_curve = treasury.get('curve', {})
+    t_bonds = treasury.get('bonds', {})
+    t_link = treasury.get('fx_linkage', {})
+    t_pos = treasury.get('positioning', {})
+
+    # Top KPI Row
+    col_tr1, col_tr2, col_tr3, col_tr4 = st.columns(4)
+    with col_tr1:
+        st.metric(
+            label="米10年債利回り (長期金利)",
+            value=f"{t_yields.get('10Y', 0):.3f}%",
+            delta=f"前日比 {t_chg.get('10Y_1d', 0):+.1f}bp / 1ヶ月比 {t_chg.get('10Y_1m', 0):+.1f}bp"
+        )
+    with col_tr2:
+        st.metric(
+            label="米3ヶ月物利回り (短期金利)",
+            value=f"{t_yields.get('3M', 0):.3f}%",
+            delta=f"前日比 {t_chg.get('3M_1d', 0):+.1f}bp / 1ヶ月比 {t_chg.get('3M_1m', 0):+.1f}bp"
+        )
+    with col_tr3:
+        st.metric(
+            label=f"長短金利差 (10Y-3M)",
+            value=f"{t_curve.get('spread_10y_3m', 0):+.3f}%",
+            delta=f"{t_curve.get('shape', '')} (1M変化: {t_curve.get('spread_10y_3m_1m_chg_bp', 0):+.1f}bp)",
+            delta_color="off"
+        )
+    with col_tr4:
+        st.metric(
+            label="20年超米国債ETF (TLT)",
+            value=f"${t_bonds.get('TLT_price', 0):.2f}",
+            delta=f"週間 {t_bonds.get('TLT_1w_pct', 0):+.2f}% / 1ヶ月 {t_bonds.get('TLT_1m_pct', 0):+.2f}%",
+            delta_color="inverse"
+        )
+
+    # Narrative & Yield Curve Regime Box
+    col_n1, col_n2 = st.columns([1.4, 1])
+    with col_n1:
+        st.markdown(f"""
+        <div class="tech-box">
+            <div class="metric-title">📈 イールドカーブ構造 & 米国債フロー診断</div>
+            <div style="font-size: 1.15rem; font-weight: 700; color: #38bdf8; margin-bottom: 6px;">
+                {t_curve.get('regime_label', '判定中')}
+            </div>
+            <div style="font-size: 0.85rem; color: #cbd5e1; margin-bottom: 8px;">
+                {t_curve.get('regime_desc', '')}
+            </div>
+            <div style="font-size: 0.85rem; color: #94a3b8;">
+                ・<b>過去6ヶ月レンジ位置 (10Y)</b>: {t_pos.get('10Y_min_6m', 0):.2f}% 〜 {t_pos.get('10Y_max_6m', 0):.2f}% の上位 <b>{t_pos.get('10Y_pct_rank', 50):.0f}%</b><br>
+                ・<b>米国債需給</b>: {t_bonds.get('flow_label', '')} (10年先物ZN=F: {t_bonds.get('ZN_1d_pct', 0):+.2f}% / 2年先物ZT=F: {t_bonds.get('ZT_1d_pct', 0):+.2f}%)
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with col_n2:
+        corr_20 = t_link.get('corr_20d', 0.0)
+        corr_60 = t_link.get('corr_60d', 0.0)
+        corr_color = "#10b981" if corr_20 >= 0.4 else ("#f59e0b" if corr_20 >= 0.1 else "#ef4444")
+        st.markdown(f"""
+        <div class="tech-box">
+            <div class="metric-title">🔗 米金利 × USD/JPY 相関 & 乖離推論</div>
+            <div style="display: flex; gap: 20px; margin-bottom: 8px;">
+                <div>20日相関係数: <b style="color: {corr_color}; font-size: 1.15rem;">{corr_20:+.2f}</b></div>
+                <div>60日相関係数: <b>{corr_60:+.2f}</b></div>
+                <div>DXY: <b>{t_link.get('dxy_price', 0):.2f}</b> ({t_link.get('dxy_1w_pct', 0):+.2f}%)</div>
+            </div>
+            <div style="font-size: 0.88rem; color: #e2e8f0; margin-bottom: 6px;">
+                {t_link.get('divergence_label', '')}
+            </div>
+            <div style="font-size: 0.82rem; color: #94a3b8;">
+                ※相関が高い局面で為替が金利に遅行した場合、AI推論ではキャッチアップ方向への補正を加味します。
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    # Historical Rate Changes Table (3M, 5Y, 10Y, 30Y)
+    rate_summary_df = pd.DataFrame([
+        {
+            "年限 / 指標": "3ヶ月物 T-Bill (短期金利)",
+            "現在利回り": f"{t_yields.get('3M', 0):.3f}%",
+            "1週間変化": f"{t_chg.get('3M_1w', 0):+.1f} bp",
+            "1ヶ月変化": f"{t_chg.get('3M_1m', 0):+.1f} bp",
+            "3ヶ月変化": f"{t_chg.get('3M_3m', 0):+.1f} bp",
+            "6ヶ月変化": f"{t_chg.get('3M_6m', 0):+.1f} bp",
+        },
+        {
+            "年限 / 指標": "5年物米国債 (中期金利)",
+            "現在利回り": f"{t_yields.get('5Y', 0):.3f}%",
+            "1週間変化": f"{t_chg.get('5Y_1w', 0):+.1f} bp",
+            "1ヶ月変化": f"{t_chg.get('5Y_1m', 0):+.1f} bp",
+            "3ヶ月変化": "-",
+            "6ヶ月変化": "-",
+        },
+        {
+            "年限 / 指標": "10年物米国債 (長期金利ベンチマーク)",
+            "現在利回り": f"{t_yields.get('10Y', 0):.3f}%",
+            "1週間変化": f"{t_chg.get('10Y_1w', 0):+.1f} bp",
+            "1ヶ月変化": f"{t_chg.get('10Y_1m', 0):+.1f} bp",
+            "3ヶ月変化": f"{t_chg.get('10Y_3m', 0):+.1f} bp",
+            "6ヶ月変化": f"{t_chg.get('10Y_6m', 0):+.1f} bp",
+        },
+        {
+            "年限 / 指標": "30年物米国債 (超長期金利)",
+            "現在利回り": f"{t_yields.get('30Y', 0):.3f}%",
+            "1週間変化": f"{t_chg.get('30Y_1w', 0):+.1f} bp",
+            "1ヶ月変化": f"{t_chg.get('30Y_1m', 0):+.1f} bp",
+            "3ヶ月変化": "-",
+            "6ヶ月変化": "-",
+        },
+    ])
+    st.dataframe(rate_summary_df, use_container_width=True, hide_index=True)
+
+    rates_df = treasury.get('rates_df', pd.DataFrame())
+    bonds_df = treasury.get('bonds_df', pd.DataFrame())
+    macro_df = treasury.get('macro_df', pd.DataFrame())
+
+    if not rates_df.empty:
+        lookback_opt = st.radio(
+            "📅 金利・米国債推移 表示期間",
+            options=["1ヶ月 (約22営業日)", "3ヶ月 (約63営業日)", "6ヶ月 (全期間)"],
+            horizontal=True,
+            index=2
+        )
+        n_days = 22 if "1ヶ月" in lookback_opt else (63 if "3ヶ月" in lookback_opt else len(rates_df))
+        r_plot = rates_df.iloc[-n_days:]
+
+        # Chart 1: Historical US Short/Long Yields & 10Y-3M Spread
+        fig_rates = make_subplots(
+            rows=2, cols=1,
+            shared_xaxes=True,
+            vertical_spacing=0.08,
+            row_heights=[0.68, 0.32],
+            subplot_titles=("米国長短金利の推移 (3ヶ月・5年・10年・30年利回り %)", "長短金利差スプレッド (10Y - 3M %)")
+        )
+        rate_colors = {'3M': '#38bdf8', '5Y': '#a855f7', '10Y': '#f59e0b', '30Y': '#ec4899'}
+        rate_names = {'3M': '3ヶ月短期 (^IRX)', '5Y': '5年 (^FVX)', '10Y': '10年長期 (^TNX)', '30Y': '30年 (^TYX)'}
+        for col_name in ['3M', '5Y', '10Y', '30Y']:
+            if col_name in r_plot.columns:
+                fig_rates.add_trace(
+                    go.Scatter(
+                        x=r_plot.index,
+                        y=r_plot[col_name],
+                        name=rate_names[col_name],
+                        line=dict(color=rate_colors[col_name], width=2.3 if col_name in ['3M', '10Y'] else 1.5)
+                    ),
+                    row=1, col=1
+                )
+
+        if 'Spread_10Y_3M' in r_plot.columns:
+            fig_rates.add_trace(
+                go.Scatter(
+                    x=r_plot.index,
+                    y=r_plot['Spread_10Y_3M'],
+                    name='10Y - 3M スプレッド',
+                    line=dict(color='#10b981', width=1.8),
+                    fill='tozeroy',
+                    fillcolor='rgba(16, 185, 129, 0.15)'
+                ),
+                row=2, col=1
+            )
+            fig_rates.add_hline(y=0.0, line=dict(color='#ef4444', dash='dash', width=1), row=2, col=1)
+
+        fig_rates.update_layout(
+            template='plotly_dark',
+            plot_bgcolor='#0f172a',
+            paper_bgcolor='#0b0f19',
+            height=480,
+            margin=dict(l=40, r=30, t=35, b=25),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+        )
+        st.plotly_chart(fig_rates, use_container_width=True)
+
+        # Chart 2 (2 Columns): Yield Curve Snapshot Comparison + Bond ETFs vs USD/JPY
+        col_c1, col_c2 = st.columns(2)
+        with col_c1:
+            snapshots = t_curve.get('snapshots', {})
+            if snapshots:
+                fig_curve = go.Figure()
+                tenors = ['3M', '5Y', '10Y', '30Y']
+                snap_styles = {
+                    '現在': dict(color='#38bdf8', width=3, dash='solid'),
+                    '1週間前': dict(color='#10b981', width=2, dash='dash'),
+                    '1ヶ月前': dict(color='#f59e0b', width=1.8, dash='dot'),
+                    '3ヶ月前': dict(color='#94a3b8', width=1.5, dash='dashdot'),
+                }
+                for snap_label, vals in snapshots.items():
+                    y_vals = [vals.get(t) for t in tenors]
+                    if all(v is not None for v in y_vals):
+                        fig_curve.add_trace(go.Scatter(
+                            x=tenors, y=y_vals, mode='lines+markers',
+                            name=snap_label, line=snap_styles.get(snap_label, {})
+                        ))
+                fig_curve.update_layout(
+                    title="イールドカーブ形状の過去比較 (現在 vs 過去)",
+                    template='plotly_dark',
+                    plot_bgcolor='#0f172a',
+                    paper_bgcolor='#0b0f19',
+                    height=360,
+                    yaxis_title="利回り (%)",
+                    margin=dict(l=40, r=20, t=45, b=30),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+                )
+                st.plotly_chart(fig_curve, use_container_width=True)
+
+        with col_c2:
+            if not bonds_df.empty and not macro_df.empty and 'USDJPY' in macro_df.columns:
+                fig_bond_fx = go.Figure()
+                b_slice = bonds_df.iloc[-n_days:]
+                m_slice = macro_df.iloc[-n_days:]
+                for b_col, b_name, b_color in [
+                    ('TLT', '長期国債ETF (TLT)', '#ec4899'),
+                    ('IEF', '中期国債ETF (IEF)', '#a855f7'),
+                    ('SHY', '短期国債ETF (SHY)', '#38bdf8')
+                ]:
+                    if b_col in b_slice.columns:
+                        s_b = b_slice[b_col].dropna()
+                        if not s_b.empty and s_b.iloc[0] != 0:
+                            fig_bond_fx.add_trace(go.Scatter(
+                                x=s_b.index, y=(s_b / s_b.iloc[0]) * 100.0,
+                                name=b_name, line=dict(color=b_color, width=1.8)
+                            ))
+                s_fx = m_slice['USDJPY'].dropna()
+                if not s_fx.empty and s_fx.iloc[0] != 0:
+                    fig_bond_fx.add_trace(go.Scatter(
+                        x=s_fx.index, y=(s_fx / s_fx.iloc[0]) * 100.0,
+                        name='USD/JPY (基準=100)', line=dict(color='#facc15', width=2.4)
+                    ))
+                fig_bond_fx.update_layout(
+                    title="米国債価格(ETF) vs USD/JPY 相対推移 (期初=100)",
+                    template='plotly_dark',
+                    plot_bgcolor='#0f172a',
+                    paper_bgcolor='#0b0f19',
+                    height=360,
+                    yaxis_title="相対指数 (期初=100)",
+                    margin=dict(l=40, r=20, t=45, b=30),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+                )
+                st.plotly_chart(fig_bond_fx, use_container_width=True)
+    else:
+        st.info("米国債・金利チャートデータ取得中です。")
 
 with tab_tech:
     st.markdown("#### 📐 高度テクニカル精密分析 (トレンド・一目・オシレーター)")
