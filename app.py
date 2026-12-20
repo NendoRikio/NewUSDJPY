@@ -16,6 +16,11 @@ from fedwatch_fetcher import fetch_fedwatch_analysis
 from news_fetcher import fetch_latest_fx_news
 from treasury_fetcher import fetch_treasury_analysis
 from brain_engine import compute_pips_prediction, generate_llm_insight
+from intervention_analyzer import (
+    fetch_imm_intervention_bundle,
+    evaluate_intervention_probability,
+    generate_intervention_ai_report,
+)
 
 # 1. Page Configuration
 st.set_page_config(
@@ -183,8 +188,14 @@ def load_raw_market_data(pair: str):
     return df, summary, sr_levels, fedwatch, news_items, news_summary, treasury
 
 
+@st.cache_data(ttl=1800)  # Cache weekly IMM / historical intervention bundle for 30 minutes
+def load_imm_intervention_data():
+    return fetch_imm_intervention_bundle()
+
+
 if refresh_button:
     st.cache_data.clear()
+    st.session_state.pop("intervention_ai_cache", None)
 
 with st.spinner("最新為替レート、米国長短金利・米国債推移、FedWatch、高度テクニカルを統合し、AI頭脳で推論中..."):
     try:
@@ -967,6 +978,397 @@ with tab_news:
             <a href="{item['link']}" target="_blank" class="news-title">{item['title']}</a>
         </div>
         """, unsafe_allow_html=True)
+
+# 8. Bottom Section: Gaitame.com / Chicago IMM Speculator JPY Position & FX Intervention Risk AI Analysis
+st.markdown("---")
+st.markdown("## 🚨 為替介入リスク AI詳細分析（外為どっとコム / シカゴIMM通貨先物 × 過去介入データ比較）")
+
+try:
+    imm_bundle = load_imm_intervention_data()
+
+    # Always express spot rate in JPY per 1 USD regardless of selected display pair
+    current_usd_jpy = (
+        float(summary["current_price"])
+        if pair_selection == "USD/JPY"
+        else (1.0 / float(summary["current_price"]) if summary["current_price"] else 0.0)
+    )
+
+    intervention_eval = evaluate_intervention_probability(
+        usd_jpy_rate=current_usd_jpy,
+        bundle=imm_bundle,
+        news_items=news_items,
+        treasury=treasury,
+        now_dt=now_jst,
+    )
+
+    imm_latest = imm_bundle["latest"]
+    imm_stats = imm_bundle["stats"]
+    imm_df = imm_bundle["imm_df"]
+    usdjpy_hist = imm_bundle["usdjpy_daily"]
+    is_over_160 = intervention_eval["is_over_160"]
+    active_eval = intervention_eval["active"]
+    sim_160_eval = intervention_eval.get("sim_160")
+
+    # Source metadata & status caption
+    status_badge_color = "#10b981" if imm_bundle["source_status"] == "live" else "#f59e0b"
+    status_badge_text = "LIVE取得" if imm_bundle["source_status"] == "live" else "フォールバック参照"
+    st.markdown(
+        f"""
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
+            <div style="font-size:0.86rem; color:#94a3b8;">
+                <span style="background:rgba(16,185,129,0.16); color:{status_badge_color}; border:1px solid {status_badge_color}; padding:2px 8px; border-radius:6px; font-weight:700; margin-right:6px;">
+                    {status_badge_text}
+                </span>
+                データソース: <b>{imm_bundle['source_label']}</b> ｜ 最新集計日: <b>{imm_latest['date']}</b> ｜
+                <a href="{imm_bundle['gaitame_url']}" target="_blank" style="color:#38bdf8;">外為どっとコム IMM公式ページ ↗</a>
+                ／
+                <a href="{imm_bundle['gaitame_media_url']}" target="_blank" style="color:#38bdf8;">今週のIMMポジション解説 ↗</a>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # AI report cache (avoid re-calling Gemini on unrelated chart widget changes)
+    col_btn1, col_btn2 = st.columns([3.5, 1])
+    with col_btn2:
+        rerun_ai_btn = st.button("🤖 AI詳細再検討を実行", use_container_width=True, key="btn_rerun_intervention_ai")
+
+    ai_cache_key = (imm_latest["date"], round(current_usd_jpy, 1), bool(gemini_key), imm_bundle["source_status"])
+    cached_ai = st.session_state.get("intervention_ai_cache")
+    if rerun_ai_btn or cached_ai is None or cached_ai.get("key") != ai_cache_key:
+        with st.spinner("シカゴIMM投機筋ポジションと過去の為替介入実績をAIで詳細比較・確率検討中..."):
+            ai_report = generate_intervention_ai_report(
+                bundle=imm_bundle,
+                evaluation=intervention_eval,
+                treasury=treasury,
+                api_key=gemini_key,
+            )
+        st.session_state["intervention_ai_cache"] = {"key": ai_cache_key, "data": ai_report}
+    else:
+        ai_report = cached_ai["data"]
+
+    display_prob = float(ai_report["ai_probability_pct"])
+    if display_prob >= 70:
+        display_risk_color = "#ef4444"
+        display_risk_label = "極めて高い (厳戒警報)"
+    elif display_prob >= 52:
+        display_risk_color = "#f97316"
+        display_risk_label = "高い (警戒水準)"
+    elif display_prob >= 35:
+        display_risk_color = "#f59e0b"
+        display_risk_label = "中程度 (注意監視)"
+    elif display_prob >= 20:
+        display_risk_color = "#38bdf8"
+        display_risk_label = "やや低い (観察継続)"
+    else:
+        display_risk_color = "#10b981"
+        display_risk_label = "低い (待機圏)"
+
+    # Threshold Banner (>= 160 JPY/USD Active Alert vs Simulation Mode)
+    with col_btn1:
+        if is_over_160:
+            st.markdown(
+                f"""
+                <div style="background:linear-gradient(135deg, rgba(239,68,68,0.22) 0%, rgba(127,29,29,0.28) 100%);
+                            border:1px solid {display_risk_color}; border-radius:10px; padding:12px 16px;">
+                    <div style="font-size:1.05rem; font-weight:800; color:{display_risk_color};">
+                        ⚠️ 160.00円/USD 以上 検知中（現在: {current_usd_jpy:.3f} 円/USD）— 為替介入 警戒対象圏
+                    </div>
+                    <div style="font-size:0.84rem; color:#e2e8f0; margin-top:2px;">
+                        AI詳細検討による現在の為替介入可能性: <b style="color:{display_risk_color}; font-size:0.98rem;">{display_prob:.1f}%（{display_risk_label}）</b>
+                        ｜ ベース統計確率: {active_eval['probability_pct']:.1f}% ｜ 判定エンジン: {ai_report['engine_label']}
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        else:
+            sim_p = sim_160_eval["probability_pct"] if sim_160_eval else display_prob
+            st.markdown(
+                f"""
+                <div style="background:linear-gradient(135deg, rgba(56,189,248,0.14) 0%, rgba(30,41,59,0.6) 100%);
+                            border:1px solid #38bdf8; border-radius:10px; padding:12px 16px;">
+                    <div style="font-size:1.02rem; font-weight:700; color:#38bdf8;">
+                        ℹ️ 現在レートは160円/USD未満（現在: {current_usd_jpy:.3f} 円/USD）— 160円到達時シミュレーション併記
+                    </div>
+                    <div style="font-size:0.84rem; color:#e2e8f0; margin-top:2px;">
+                        現在の待機確率: <b>{display_prob:.1f}%（{display_risk_label}）</b> ｜
+                        <b>仮に160.50円/USDへ到達した場合の介入可能性: <span style="color:#f59e0b;">{sim_p:.1f}%</span></b>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # Top Row: Gauge Chart | Key IMM & Intervention KPIs | Factor Breakdown Bar Chart
+    col_i1, col_i2, col_i3 = st.columns([1.15, 1.3, 1.25])
+
+    with col_i1:
+        gauge_title = (
+            "為替介入 可能性 (USD/JPY ≥160)"
+            if is_over_160
+            else "現在レートの介入可能性 (待機)"
+        )
+        fig_gauge = go.Figure(
+            go.Indicator(
+                mode="gauge+number",
+                value=display_prob,
+                number={"suffix": "%", "font": {"size": 44, "color": display_risk_color}},
+                title={"text": f"{gauge_title}<br><span style='font-size:13px;color:#cbd5e1;'>{display_risk_label}</span>", "font": {"size": 15, "color": "#e2e8f0"}},
+                gauge={
+                    "axis": {"range": [0, 100], "tickcolor": "#94a3b8", "tickwidth": 1},
+                    "bar": {"color": display_risk_color, "thickness": 0.28},
+                    "bgcolor": "#0f172a",
+                    "borderwidth": 1,
+                    "bordercolor": "#334155",
+                    "steps": [
+                        {"range": [0, 20], "color": "rgba(16, 185, 129, 0.20)"},
+                        {"range": [20, 35], "color": "rgba(56, 189, 248, 0.20)"},
+                        {"range": [35, 52], "color": "rgba(245, 158, 11, 0.22)"},
+                        {"range": [52, 70], "color": "rgba(249, 115, 22, 0.26)"},
+                        {"range": [70, 100], "color": "rgba(239, 68, 68, 0.30)"},
+                    ],
+                    "threshold": {
+                        "line": {"color": "#f8fafc", "width": 3},
+                        "thickness": 0.8,
+                        "value": active_eval["probability_pct"],
+                    },
+                },
+            )
+        )
+        fig_gauge.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="#0b0f19",
+            height=290,
+            margin=dict(l=22, r=22, t=55, b=10),
+        )
+        st.plotly_chart(fig_gauge, use_container_width=True)
+        st.caption(f"白線: ベース統計確率 ({active_eval['probability_pct']:.1f}%) ／ 針・数値: AI総合判定 ({display_prob:.1f}%)")
+
+    with col_i2:
+        net_val = imm_latest["net"]
+        net_color = "#10b981" if net_val > 0 else "#ef4444"
+        st.markdown(
+            f"""
+            <div class="tech-box" style="height:290px; display:flex; flex-direction:column; justify-content:space-between;">
+                <div>
+                    <div class="metric-title">📊 シカゴIMM 投機筋 円ネットポジション</div>
+                    <div style="font-size:1.75rem; font-weight:800; color:{net_color};">
+                        {net_val:+,} 枚
+                    </div>
+                    <div style="font-size:0.84rem; color:#cbd5e1; margin-bottom:8px;">
+                        {imm_latest['side_label']} （集計日: {imm_latest['date']}）
+                    </div>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:0.84rem; color:#e2e8f0;">
+                    <div>円買い(Long):<br><b>{imm_latest['long']:,} 枚</b></div>
+                    <div>円売り(Short):<br><b>{imm_latest['short']:,} 枚</b></div>
+                    <div>前週比変化:<br><b>{imm_latest['wow_change']:+,} 枚</b></div>
+                    <div>4週間変化:<br><b>{imm_latest['change_4w']:+,} 枚</b></div>
+                    <div>過去160円超介入平均:<br><b>{imm_stats['avg_imm_over_160']:+,} 枚</b></div>
+                    <div>過去平均との差:<br><b>{active_eval['gap_vs_160_avg']:+,} 枚</b></div>
+                </div>
+                <div style="font-size:0.78rem; color:#94a3b8; border-top:1px solid #334155; padding-top:6px;">
+                    パーセンタイル: <b>{imm_latest['percentile_rank']:.1f}%</b> ｜ 3年Zスコア: <b>{imm_latest['z_score']:+.2f}</b> ｜ OI比: <b>{imm_latest['net_pct_oi']:+.1f}%</b>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    with col_i3:
+        factor_target = active_eval if is_over_160 else (sim_160_eval or active_eval)
+        factor_title = "確率寄与ファクター内訳 (現在)" if is_over_160 else "寄与内訳 (160.50円到達試算)"
+        f_names = [f["name"] for f in factor_target["factors"]][::-1]
+        f_scores = [f["score"] for f in factor_target["factors"]][::-1]
+        f_max = [f["max"] for f in factor_target["factors"]][::-1]
+        f_labels = [f"{s:.1f} / {m} pt" for s, m in zip(f_scores, f_max)]
+        f_colors = [
+            "#ef4444" if (s / m) >= 0.7 else ("#f59e0b" if (s / m) >= 0.45 else "#38bdf8")
+            for s, m in zip(f_scores, f_max)
+        ]
+        fig_factors = go.Figure(
+            go.Bar(
+                x=f_scores,
+                y=f_names,
+                orientation="h",
+                marker_color=f_colors,
+                text=f_labels,
+                textposition="auto",
+            )
+        )
+        fig_factors.update_layout(
+            title=dict(text=factor_title, font=dict(size=14, color="#e2e8f0")),
+            template="plotly_dark",
+            plot_bgcolor="#0f172a",
+            paper_bgcolor="#0b0f19",
+            height=290,
+            margin=dict(l=10, r=20, t=42, b=28),
+            xaxis=dict(title="寄与ポイント (pt)", range=[0, 38]),
+        )
+        st.plotly_chart(fig_factors, use_container_width=True)
+
+    # Full-width Historical Comparison Chart (IMM Net Positions + Past Interventions + USD/JPY 160 line)
+    if not imm_df.empty:
+        fig_imm = make_subplots(
+            rows=2,
+            cols=1,
+            shared_xaxes=True,
+            vertical_spacing=0.08,
+            row_heights=[0.56, 0.44],
+            subplot_titles=(
+                "シカゴIMM投機筋 円ネットポジション推移（緑＝円買い越し / 赤＝円売り越し）× 過去為替介入",
+                "USD/JPY 日足推移 × 160円/USD警戒ライン × 過去為替介入実績",
+            ),
+        )
+
+        bar_colors = ["#10b981" if v >= 0 else "#ef4444" for v in imm_df["net"]]
+        fig_imm.add_trace(
+            go.Bar(
+                x=imm_df["date"],
+                y=imm_df["net"],
+                marker_color=bar_colors,
+                name="IMM円ネットポジション (枚)",
+                opacity=0.85,
+            ),
+            row=1,
+            col=1,
+        )
+        fig_imm.add_hline(
+            y=imm_stats["avg_imm_over_160"],
+            line=dict(color="#f59e0b", dash="dash", width=1.4),
+            annotation_text=f"160円以上介入時平均 ({imm_stats['avg_imm_over_160']:+,}枚)",
+            annotation_position="bottom left",
+            row=1,
+            col=1,
+        )
+
+        if usdjpy_hist is not None and not usdjpy_hist.empty:
+            fig_imm.add_trace(
+                go.Scatter(
+                    x=usdjpy_hist.index,
+                    y=usdjpy_hist["close"],
+                    mode="lines",
+                    line=dict(color="#38bdf8", width=1.8),
+                    name="USD/JPY (日足)",
+                ),
+                row=2,
+                col=1,
+            )
+
+        fig_imm.add_hline(
+            y=160.0,
+            line=dict(color="#ef4444", dash="dash", width=1.6),
+            annotation_text="160.00 円/USD 警戒ライン",
+            annotation_position="top left",
+            row=2,
+            col=1,
+        )
+
+        # Mark each historical FX intervention event on both panels using add_shape (safe across Plotly 5/6)
+        ev_dates = [ev["date"] for ev in imm_bundle["interventions"]]
+        ev_levels = [ev["usdjpy_level"] for ev in imm_bundle["interventions"]]
+        ev_texts = [f"{ev['period_label']}<br>{ev['amount_trillion_jpy']:.2f}兆円" for ev in imm_bundle["interventions"]]
+        for ev in imm_bundle["interventions"]:
+            ev_color = "#f43f5e" if ev["usdjpy_level"] >= 160.0 else "#facc15"
+            fig_imm.add_shape(
+                type="line",
+                x0=ev["date"],
+                x1=ev["date"],
+                y0=0,
+                y1=1,
+                xref="x",
+                yref="y domain",
+                line=dict(color=ev_color, width=1.1, dash="dot"),
+                opacity=0.65,
+            )
+            fig_imm.add_shape(
+                type="line",
+                x0=ev["date"],
+                x1=ev["date"],
+                y0=0,
+                y1=1,
+                xref="x2",
+                yref="y2 domain",
+                line=dict(color=ev_color, width=1.1, dash="dot"),
+                opacity=0.65,
+            )
+
+        fig_imm.add_trace(
+            go.Scatter(
+                x=ev_dates,
+                y=ev_levels,
+                mode="markers+text",
+                marker=dict(size=10, color="#f43f5e", symbol="diamond", line=dict(color="#f8fafc", width=1)),
+                text=[f"{ev['amount_trillion_jpy']:.1f}兆" for ev in imm_bundle["interventions"]],
+                textposition="top center",
+                textfont=dict(size=10, color="#fda4af"),
+                hovertext=ev_texts,
+                hoverinfo="text+x",
+                name="過去の為替介入実績",
+            ),
+            row=2,
+            col=1,
+        )
+
+        fig_imm.update_layout(
+            template="plotly_dark",
+            plot_bgcolor="#0f172a",
+            paper_bgcolor="#0b0f19",
+            height=540,
+            margin=dict(l=45, r=30, t=38, b=30),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            bargap=0.1,
+        )
+        fig_imm.update_yaxes(title_text="枚数 (Long - Short)", row=1, col=1)
+        fig_imm.update_yaxes(title_text="USD/JPY (円)", row=2, col=1)
+        st.plotly_chart(fig_imm, use_container_width=True)
+
+    # Historical Intervention Comparison Table (including Current Snapshot row at top)
+    st.markdown("#### 📋 現在データ vs 過去の為替介入実績 比較一覧")
+    comp_rows = [
+        {
+            "時期 / 区分": f"★ 現在（最新IMM: {imm_latest['date']}）",
+            "介入タイプ": "監視中（160円以上）" if is_over_160 else "待機（160円未満）",
+            "規模 (兆円)": "-",
+            "USD/JPY水準": f"{current_usd_jpy:.2f} 円",
+            "IMM円ネット (枚)": f"{imm_latest['net']:+,}",
+            "買い / 売り内訳": f"{imm_latest['long']:,} / {imm_latest['short']:,}",
+            "備考・類似性": f"前週比 {imm_latest['wow_change']:+,}枚 / 4週比 {imm_latest['change_4w']:+,}枚 / 160円超介入平均比 {active_eval['gap_vs_160_avg']:+,}枚",
+        }
+    ]
+    for ev in reversed(imm_bundle["interventions"]):
+        verified_mark = "" if ev.get("imm_data_verified") else " ※参照値"
+        comp_rows.append(
+            {
+                "時期 / 区分": ev["period_label"],
+                "介入タイプ": ev["type"],
+                "規模 (兆円)": f"{ev['amount_trillion_jpy']:.2f}",
+                "USD/JPY水準": f"{ev['usdjpy_level']:.2f} 円",
+                "IMM円ネット (枚)": f"{ev['imm_net_before']:+,}{verified_mark}",
+                "買い / 売り内訳": f"{ev['imm_long_before']:,} / {ev['imm_short_before']:,}",
+                "備考・類似性": ev["note"],
+            }
+        )
+    st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
+
+    # Detailed AI Report Card
+    st.markdown(f"#### 🤖 AI詳細検討レポート（{ai_report['engine_label']}）")
+    with st.container(border=True):
+        st.markdown(ai_report["report_md"])
+
+    # Recent Gaitame.com IMM Reports if retrieved
+    g_articles = imm_bundle.get("gaitame_articles", [])
+    if g_articles:
+        with st.expander("📰 外為どっとコム「今週のIMMポジション」最新記事リンク", expanded=False):
+            for art in g_articles:
+                st.markdown(f"- [{art['title']}]({art['link']}) ({art['published']})")
+
+except Exception as imm_err:
+    st.warning(f"シカゴIMM・為替介入リスク分析セクションの表示中にエラーが発生しました: {imm_err}")
 
 st.markdown("---")
 st.caption("⚠️ 免責事項: 本アプリは統計モデルおよびAIによる推論情報を提供するものであり、将来の利益を保証するものではありません。外国為替証拠金取引(FX)は元本損失リスクが伴うため、投資判断は自己責任で行ってください。")
